@@ -23,6 +23,9 @@ class Replica:
 
 class Policy:
     name = "base"
+    # Set by policies that want the chosen replica to receive the KV cache of another replica
+    # (e.g. on a spill) instead of recomputing the prefix. Callers read it right after choose().
+    migrate_from: Replica | None = None
 
     def choose(self, replicas: list[Replica], hashes: list[bytes]) -> Replica:
         raise NotImplementedError
@@ -74,15 +77,19 @@ class CacheAwarePolicy(Policy):
     overload_threshold=k     -> spill to the least-loaded replica once the cache-preferred one has
                                 k more requests in flight than the least-loaded one.
     min_match_blocks         -> below this, the "hit" is not worth giving up load balance for.
+    migrate=True             -> on a spill, ask for the warm replica's KV cache to be copied to the
+                                target instead of recomputing the prefix there.
     """
 
-    def __init__(self, overload_threshold: int | None = 4, min_match_blocks: int = 1):
+    def __init__(self, overload_threshold: int | None = 4, min_match_blocks: int = 1, migrate: bool = False):
         self.overload_threshold = overload_threshold
         self.min_match_blocks = min_match_blocks
-        self.name = "sticky" if overload_threshold is None else "cache_aware"
+        self.migrate = migrate
+        self.name = "sticky" if overload_threshold is None else ("cache_aware_migrate" if migrate else "cache_aware")
         self.spills = 0
 
     def choose(self, replicas, hashes):
+        self.migrate_from = None
         match = {r.name: r.index.match_blocks(hashes) for r in replicas}
         least_loaded = min(replicas, key=lambda r: (r.in_flight, -match[r.name]))
         best = max(replicas, key=lambda r: (match[r.name], -r.in_flight))
@@ -90,6 +97,8 @@ class CacheAwarePolicy(Policy):
             return least_loaded
         if self.overload_threshold is not None and best.in_flight - least_loaded.in_flight >= self.overload_threshold:
             self.spills += 1
+            if self.migrate and match[best.name] > match[least_loaded.name]:
+                self.migrate_from = best
             return least_loaded
         return best
 
@@ -105,7 +114,9 @@ def make_policy(name: str, overload_threshold: int = 4, seed: int = 0) -> Policy
         return CacheAwarePolicy(overload_threshold=None)
     if name == "cache_aware":
         return CacheAwarePolicy(overload_threshold=overload_threshold)
+    if name == "cache_aware_migrate":
+        return CacheAwarePolicy(overload_threshold=overload_threshold, migrate=True)
     raise ValueError(f"unknown policy {name!r}")
 
 
-POLICIES = ["random", "round_robin", "least_load_p2c", "sticky", "cache_aware"]
+POLICIES = ["random", "round_robin", "least_load_p2c", "sticky", "cache_aware", "cache_aware_migrate"]

@@ -16,6 +16,8 @@ kvrouter = "kvrouter.router:main"
 kvrouter-bench = "kvrouter.bench:main"
 kvrouter-sim = "kvrouter.sim:main"
 kvrouter-report = "kvrouter.report:main"
+kvrouter-migrate-bench = "kvrouter.migrate_bench:main"
+kvrouter-sidechannel = "kvrouter.sidechannel:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

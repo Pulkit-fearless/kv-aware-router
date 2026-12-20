@@ -1,0 +1,15 @@
+{
+  "policies": "cache_aware",
+  "replicas": 3,
+  "slots": 4,
+  "ctx": 32768,
+  "cache_ram": 256,
+  "rate": 0.4,
+  "duration": 120.0,
+  "n_predict": 32,
+  "overload_threshold": 4,
+  "seed": 0,
+  "out": "results/bench_threshold/t4",
+  "model": "Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M",
+  "capacity_blocks": 3686
+}

@@ -54,3 +54,13 @@ def test_binary_search_match_equals_linear_scan_under_eviction():
             hs = block_hashes(q)
             linear = next((i for i, h in enumerate(hs) if h not in idx._blocks), len(hs))
             assert idx.match_blocks(hs) == linear
+
+
+def test_tenant_salt_prevents_any_shared_prefix():
+    from kvrouter.workload import tenant_salt
+
+    prompt = "shared system prompt " * 50
+    a = block_hashes(tenant_salt("alice") + prompt)
+    b = block_hashes(tenant_salt("bob") + prompt)
+    assert not set(a) & set(b)
+    assert block_hashes(tenant_salt("alice") + prompt) == a  # same tenant still shares its own cache

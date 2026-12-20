@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -40,7 +41,8 @@ def _wait_healthy(url: str, timeout_s: float = 300) -> None:
     raise TimeoutError(f"{url} not healthy after {timeout_s}s")
 
 
-def start_replicas(n: int, base_port: int, slots: int, ctx: int, cache_ram_mib: int, log_dir: Path) -> list[subprocess.Popen]:
+def start_replicas(n: int, base_port: int, slots: int, ctx: int, cache_ram_mib: int, log_dir: Path,
+                   extra_args: tuple[str, ...] = ()) -> list[subprocess.Popen]:
     server = os.environ.get("LLAMA_SERVER") or shutil.which("llama-server")
     if not server:
         sys.exit("llama-server not found: put llama.cpp on PATH or set LLAMA_SERVER")
@@ -48,7 +50,7 @@ def start_replicas(n: int, base_port: int, slots: int, ctx: int, cache_ram_mib: 
     for i in range(n):
         log = open(log_dir / f"replica{i}.log", "w")
         cmd = [server, "-hf", MODEL, "--port", str(base_port + i), "-np", str(slots), "-c", str(ctx),
-               "--cache-ram", str(cache_ram_mib), "--no-webui"]
+               "--cache-ram", str(cache_ram_mib), "--no-webui", *extra_args]
         procs.append(subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT))
     for i in range(n):
         _wait_healthy(f"http://127.0.0.1:{base_port + i}")
@@ -78,6 +80,8 @@ async def run_load(router_url: str, workload: Workload, rate: float, duration_s:
                 body = {"prompt": s.prompt(), "n_predict": n_predict, "stream": True, "cache_prompt": True, "temperature": 0}
                 async with client.stream("POST", f"{router_url}/completion", json=body) as resp:
                     replica = resp.headers.get("x-replica")
+                    migrated = resp.headers.get("x-migrated") == "1"
+                    spilled = resp.headers.get("x-spilled") == "1"
                     async for line in resp.aiter_lines():
                         if not line.startswith("data:"):
                             continue
@@ -88,7 +92,7 @@ async def run_load(router_url: str, workload: Workload, rate: float, duration_s:
                         if d.get("stop"):
                             timings = d.get("timings", {})
                 results.append({
-                    "sid": sid, "agent": s.agent, "turn": s.turn, "replica": replica,
+                    "sid": sid, "agent": s.agent, "turn": s.turn, "replica": replica, "spilled": spilled, "migrated": migrated,
                     "t_send": t_send - start, "ttft": ttft, "e2e": time.perf_counter() - t_send,
                     "cache_n": timings.get("cache_n", 0), "prompt_n": timings.get("prompt_n", 0),
                     "prompt_ms": timings.get("prompt_ms", 0.0),
@@ -126,10 +130,11 @@ def main() -> None:
 
     for policy in a.policies.split(","):
         print(f"== {policy}: starting {a.replicas} cold replicas", flush=True)
-        replicas = start_replicas(a.replicas, base_port, a.slots, a.ctx, a.cache_ram, out)
+        slot_dir = tempfile.mkdtemp(prefix="kvslots-")  # shared by all replicas: KV migration goes through it
+        replicas = start_replicas(a.replicas, base_port, a.slots, a.ctx, a.cache_ram, out, ("--slot-save-path", slot_dir))
         router = subprocess.Popen([sys.executable, "-m", "kvrouter.router", "--backends", backends, "--policy", policy,
                                    "--port", str(router_port), "--capacity-blocks", str(capacity_blocks),
-                                   "--overload-threshold", str(a.overload_threshold)])
+                                   "--overload-threshold", str(a.overload_threshold), "--slot-dir", slot_dir])
         try:
             router_url = f"http://127.0.0.1:{router_port}"
             _wait_healthy(router_url)
@@ -137,13 +142,17 @@ def main() -> None:
             stats = httpx.get(f"{router_url}/stats").json()
         finally:
             router.terminate()
-            router.wait()
+            try:
+                router.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                router.kill()
             stop(replicas)
         with open(out / f"{policy}.jsonl", "w") as f:
             for r in results:
                 f.write(json.dumps(r) + "\n")
         (out / f"{policy}.stats.json").write_text(json.dumps(stats, indent=2))
-        print(f"   {len(results)} requests, spills={stats['spills']}", flush=True)
+        shutil.rmtree(slot_dir, ignore_errors=True)
+        print(f"   {len(results)} requests, spills={stats['spills']}, migrations={stats['migrations']}", flush=True)
 
     (out / "config.json").write_text(json.dumps({**vars(a), "model": MODEL, "capacity_blocks": capacity_blocks}, indent=2))
 

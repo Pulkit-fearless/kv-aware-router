@@ -10,6 +10,7 @@ exactly the same sessions regardless of timing.
 
 from __future__ import annotations
 
+import hashlib
 import random
 from dataclasses import dataclass
 
@@ -23,6 +24,15 @@ _WORDS = (
 ).split()
 
 CHARS_PER_TOKEN = 5.6  # measured with llama-server /tokenize on this vocabulary (see README)
+
+
+def tenant_salt(tenant: str) -> str:
+    """Per-tenant prompt prefix: tenants then never share a KV-cache prefix (closes the timing side channel).
+
+    llama.cpp has no cache_salt (vLLM does), so we salt the prompt text itself. It costs a few tokens and
+    changes the model's input slightly; vLLM's version mixes the salt into the block hash and touches neither.
+    """
+    return f"[tenant {hashlib.sha256(tenant.encode()).hexdigest()[:8]}]\n"
 
 
 def _words(rng: random.Random, n_tokens: int) -> str:

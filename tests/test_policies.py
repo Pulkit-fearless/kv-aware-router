@@ -36,3 +36,10 @@ def test_cold_prompt_goes_to_least_loaded():
 def test_p2c_picks_less_loaded_of_two():
     reps = _replicas([5, 0])
     assert all(LeastLoadP2CPolicy(seed=s).choose(reps, PROMPT).name == "r1" for s in range(10))
+
+
+def test_migrate_names_the_warm_replica_only_when_spilling():
+    policy = CacheAwarePolicy(overload_threshold=4, migrate=True)
+    reps = _replicas([6, 1, 2], warm=0)
+    assert policy.choose(reps, PROMPT).name == "r1" and policy.migrate_from.name == "r0"
+    assert policy.choose(_replicas([1, 1, 1], warm=0), PROMPT).name == "r0" and policy.migrate_from is None

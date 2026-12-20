@@ -1,0 +1,27 @@
+{
+  "policy": "cache_aware",
+  "spills": 7,
+  "replicas": [
+    {
+      "name": "r0",
+      "url": "http://127.0.0.1:8101",
+      "in_flight": 0,
+      "routed": 116,
+      "index_blocks": 3028
+    },
+    {
+      "name": "r1",
+      "url": "http://127.0.0.1:8102",
+      "in_flight": 0,
+      "routed": 90,
+      "index_blocks": 2240
+    },
+    {
+      "name": "r2",
+      "url": "http://127.0.0.1:8103",
+      "in_flight": 0,
+      "routed": 103,
+      "index_blocks": 2904
+    }
+  ]
+}

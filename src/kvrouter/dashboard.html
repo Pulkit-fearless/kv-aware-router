@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>kv-aware-router · live</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --dim:#8b949e;
+          --hit:#3fb950; --miss:#f85149; --spill:#d29922; --mig:#a371f7; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 -apple-system,Segoe UI,sans-serif; }
+  header { display:flex; gap:28px; align-items:baseline; padding:16px 24px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; }
+  .stat { color:var(--dim); } .stat b { color:var(--fg); font-size:20px; margin-left:6px; font-variant-numeric:tabular-nums; }
+  #stage { position:relative; height:150px; }
+  #router { position:absolute; left:50%; top:18px; transform:translateX(-50%); padding:10px 22px; border:1px solid var(--line);
+            border-radius:8px; background:var(--panel); font-weight:600; }
+  #replicas { display:grid; gap:16px; padding:0 24px; }
+  .rep { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .rep h2 { margin:0 0 10px; font-size:15px; display:flex; justify-content:space-between; }
+  .bar { height:12px; background:#21262d; border-radius:6px; overflow:hidden; margin:4px 0 10px; }
+  .bar > div { height:100%; transition:width .3s; }
+  .load > div { background:var(--spill); } .cache > div { background:var(--hit); }
+  .label { color:var(--dim); font-size:12px; display:flex; justify-content:space-between; }
+  .feed { height:120px; overflow:hidden; font:12px ui-monospace,monospace; color:var(--dim); }
+  .feed div { white-space:nowrap; }
+  .dot { position:absolute; width:12px; height:12px; border-radius:50%; transition:transform .7s cubic-bezier(.3,.7,.4,1), opacity .7s; }
+  #chart { display:block; width:calc(100% - 48px); margin:16px 24px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  .legend { padding:0 24px; color:var(--dim); font-size:12px; }
+  .legend span { margin-right:16px; } .sw { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>kv-aware-router</h1>
+  <span class="stat">policy<b id="policy">…</b></span>
+  <span class="stat">requests<b id="reqs">0</b></span>
+  <span class="stat">KV hit rate<b id="hit">–</b></span>
+  <span class="stat">TTFT p50<b id="p50">–</b></span>
+  <span class="stat">p99<b id="p99">–</b></span>
+  <span class="stat">spills<b id="spills">0</b></span>
+  <span class="stat">migrations<b id="migs">0</b></span>
+</header>
+<div id="stage"><div id="router">router</div></div>
+<div id="replicas"></div>
+<div class="legend">
+  <span><i class="sw" style="background:var(--hit)"></i>request reused most of its prefix</span>
+  <span><i class="sw" style="background:var(--miss)"></i>cold prefill</span>
+  <span><i class="sw" style="background:var(--spill)"></i>spilled off the warm replica</span>
+  <span><i class="sw" style="background:var(--mig)"></i>spilled + KV migrated</span>
+</div>
+<canvas id="chart" height="160"></canvas>
+<script>
+const $ = (id) => document.getElementById(id);
+let reps = [], capacity = 1, ttfts = [], cached = 0, fresh = 0, n = 0, spills = 0, migs = 0;
+
+function setup(hello) {
+  $("policy").textContent = hello.policy;
+  capacity = hello.capacity;
+  reps = hello.replicas;
+  $("replicas").style.gridTemplateColumns = `repeat(${reps.length}, 1fr)`;
+  $("replicas").innerHTML = reps.map((r, i) => `
+    <div class="rep" id="rep${i}">
+      <h2>${r}<span id="routed${i}" class="stat">0</span></h2>
+      <div class="label"><span>in flight</span><span id="lf${i}">0</span></div>
+      <div class="bar load"><div id="load${i}" style="width:0"></div></div>
+      <div class="label"><span>router's view of its KV cache</span><span id="cf${i}">0%</span></div>
+      <div class="bar cache"><div id="cache${i}" style="width:0"></div></div>
+      <div class="feed" id="feed${i}"></div>
+    </div>`).join("");
+}
+
+function updateBars(e) {
+  const maxLoad = Math.max(4, ...e.loads);
+  e.loads.forEach((l, i) => { $("load" + i).style.width = (100 * l / maxLoad) + "%"; $("lf" + i).textContent = l; });
+  e.index.forEach((b, i) => { const p = Math.min(100, 100 * b / capacity); $("cache" + i).style.width = p + "%"; $("cf" + i).textContent = p.toFixed(0) + "%"; });
+}
+
+function fly(e) {
+  const i = reps.indexOf(e.replica), stage = $("stage"), card = $("rep" + i);
+  const frac = e.blocks ? e.matched / e.blocks : 0;
+  const color = e.migrated ? "var(--mig)" : e.spilled ? "var(--spill)" : frac > 0.5 ? "var(--hit)" : "var(--miss)";
+  const dot = document.createElement("div");
+  dot.className = "dot"; dot.style.background = color;
+  const sr = stage.getBoundingClientRect(), cr = card.getBoundingClientRect(), rr = $("router").getBoundingClientRect();
+  dot.style.left = (rr.left + rr.width / 2 - sr.left - 6) + "px"; dot.style.top = (rr.bottom - sr.top) + "px";
+  stage.appendChild(dot);
+  requestAnimationFrame(() => {
+    dot.style.transform = `translate(${cr.left + cr.width / 2 - (rr.left + rr.width / 2)}px, ${sr.bottom - rr.bottom - 4}px)`;
+    dot.style.opacity = 0.2;
+  });
+  setTimeout(() => dot.remove(), 800);
+  const feed = $("feed" + i), line = document.createElement("div");
+  line.style.color = color;
+  line.textContent = `#${e.id} ${e.tenant !== "default" ? e.tenant + " " : ""}prefix ${e.matched}/${e.blocks} blocks${e.spilled ? " · spill" : ""}${e.migrated ? " · migrated" : ""}`;
+  feed.prepend(line);
+  while (feed.children.length > 8) feed.lastChild.remove();
+  $("routed" + i).textContent = +$("routed" + i).textContent + 1;
+}
+
+function pct(xs, q) { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; }
+
+function done(e) {
+  n++; $("reqs").textContent = n;
+  if (e.cache_n != null) { cached += e.cache_n; fresh += e.prompt_n; $("hit").textContent = (100 * cached / (cached + fresh)).toFixed(0) + "%"; }
+  if (e.ttft != null) { ttfts.push({ t: e.ttft, hit: e.cache_n / Math.max(1, e.cache_n + e.prompt_n) }); if (ttfts.length > 300) ttfts.shift(); }
+  const ts = ttfts.map(x => x.t);
+  if (ts.length) { $("p50").textContent = pct(ts, .5).toFixed(2) + "s"; $("p99").textContent = pct(ts, .99).toFixed(2) + "s"; }
+  draw();
+}
+
+function draw() {
+  const c = $("chart"), ctx = c.getContext("2d");
+  c.width = c.clientWidth;
+  ctx.clearRect(0, 0, c.width, c.height);
+  if (!ttfts.length) return;
+  const max = Math.log10(Math.max(...ttfts.map(x => x.t), 1)), min = -2, H = c.height - 20;
+  const y = (t) => 10 + H - H * (Math.log10(Math.max(t, 0.01)) - min) / (max - min || 1);
+  ctx.fillStyle = "#8b949e"; ctx.font = "11px sans-serif";
+  for (const t of [0.01, 0.1, 1, 10, 100]) if (Math.log10(t) <= max) { ctx.fillText(t + "s", 4, y(t)); ctx.fillRect(40, y(t), c.width - 50, 0.5); }
+  ttfts.forEach((x, i) => {
+    ctx.fillStyle = x.hit > 0.5 ? "#3fb950" : "#f85149";
+    ctx.beginPath(); ctx.arc(45 + i * (c.width - 60) / 300, y(x.t), 2.5, 0, 7); ctx.fill();
+  });
+  ctx.fillStyle = "#8b949e"; ctx.fillText("TTFT of the last 300 requests (log scale), green = mostly cached", 50, 12);
+}
+
+const es = new EventSource("/events");
+es.onmessage = (m) => {
+  const e = JSON.parse(m.data);
+  if (e.type === "hello") return setup(e);
+  updateBars(e);
+  if (e.type === "route") { fly(e); if (e.spilled) $("spills").textContent = ++spills; if (e.migrated) $("migs").textContent = ++migs; }
+  if (e.type === "done") done(e);
+};
+</script>
+</body>
+</html>

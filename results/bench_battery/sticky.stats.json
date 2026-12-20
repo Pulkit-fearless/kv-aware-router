@@ -1,0 +1,27 @@
+{
+  "policy": "sticky",
+  "spills": 0,
+  "replicas": [
+    {
+      "name": "r0",
+      "url": "http://127.0.0.1:8101",
+      "in_flight": 0,
+      "routed": 77,
+      "index_blocks": 1799
+    },
+    {
+      "name": "r1",
+      "url": "http://127.0.0.1:8102",
+      "in_flight": 0,
+      "routed": 128,
+      "index_blocks": 3114
+    },
+    {
+      "name": "r2",
+      "url": "http://127.0.0.1:8103",
+      "in_flight": 0,
+      "routed": 104,
+      "index_blocks": 2340
+    }
+  ]
+}
