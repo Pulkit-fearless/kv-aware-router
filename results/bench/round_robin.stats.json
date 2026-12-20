@@ -1,0 +1,27 @@
+{
+  "policy": "round_robin",
+  "spills": 0,
+  "replicas": [
+    {
+      "name": "r0",
+      "url": "http://127.0.0.1:8101",
+      "in_flight": 0,
+      "routed": 103,
+      "index_blocks": 3686
+    },
+    {
+      "name": "r1",
+      "url": "http://127.0.0.1:8102",
+      "in_flight": 0,
+      "routed": 103,
+      "index_blocks": 3686
+    },
+    {
+      "name": "r2",
+      "url": "http://127.0.0.1:8103",
+      "in_flight": 0,
+      "routed": 103,
+      "index_blocks": 3686
+    }
+  ]
+}
