@@ -10,24 +10,24 @@
       "name": "r0",
       "url": "http://127.0.0.1:8101",
       "in_flight": 0,
-      "routed": 77,
-      "index_blocks": 1799,
+      "routed": 128,
+      "index_blocks": 3114,
       "capacity_blocks": 3686
     },
     {
       "name": "r1",
       "url": "http://127.0.0.1:8102",
       "in_flight": 0,
-      "routed": 128,
-      "index_blocks": 3114,
+      "routed": 104,
+      "index_blocks": 2342,
       "capacity_blocks": 3686
     },
     {
       "name": "r2",
       "url": "http://127.0.0.1:8103",
       "in_flight": 0,
-      "routed": 104,
-      "index_blocks": 2341,
+      "routed": 77,
+      "index_blocks": 1799,
       "capacity_blocks": 3686
     }
   ]

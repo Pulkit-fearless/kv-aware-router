@@ -1,0 +1,10 @@
+{
+  "model": "Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M",
+  "chars_per_token": 5.63,
+  "cold_prefill_tps": 2132,
+  "incr_prefill_tps": 1808,
+  "tpot_ms": 5.65,
+  "ttft_cold_ms": 761,
+  "ttft_warm_ms": 8.2,
+  "samples": 6
+}

@@ -33,8 +33,10 @@ from .workload import CHARS_PER_TOKEN, Workload, _words, tenant_salt
 @dataclass(frozen=True)
 class FleetModel:
     n_replicas: int = 16
-    prefill_tps: float = 1050  # measured: llama-server, Qwen2.5-1.5B Q4_K_M, M4 Pro
-    tpot_s: float = 0.008  # measured decode time per output token
+    # Measured on one uncontended replica (results/calibration.json, `kvrouter-calibrate`). Prefill uses the
+    # later-turn rate (long cached prefix + new tokens); a cold whole-prompt prefill is ~15% faster.
+    prefill_tps: float = 1808
+    tpot_s: float = 0.00565
     capacity_tokens: int = 42_000  # per replica: KV slots + host prompt cache, as in the live run
     block_tokens: float = BLOCK_CHARS / CHARS_PER_TOKEN
     kv_bytes_per_token: int = 28_672  # Qwen2.5-1.5B fp16 KV (measured 28.7 KB/token)
@@ -210,14 +212,14 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sessions", help="synthetic sessions, sweep arrival rate")
-    s.add_argument("--rates", default="0.5,1,2,3,4,5,6,8,10,12")
+    s.add_argument("--rates", default="1,2,4,6,8,10,12,14,16,18,20,24")
     s.add_argument("--replicas", type=int, default=16)
     s.add_argument("--agents", type=int, default=8)
     s.add_argument("--duration", type=float, default=300)
     s.add_argument("--out", default="results/sim/sweep.csv")
     i = sub.add_parser("isolation", help="cost of per-tenant cache isolation, sweep tenant count")
     i.add_argument("--tenants", default="1,2,4,8,16,32,64")
-    i.add_argument("--rate", type=float, default=4.0)
+    i.add_argument("--rate", type=float, default=12.0)
     i.add_argument("--replicas", type=int, default=16)
     i.add_argument("--agents", type=int, default=8)
     i.add_argument("--duration", type=float, default=300)
@@ -230,25 +232,27 @@ def main() -> None:
     for sp in (s, i, t):
         sp.add_argument("--policies", default=",".join(POLICIES))
         sp.add_argument("--workers", type=int, default=6)
+        sp.add_argument("--seeds", default="0,1,2", help="one run per seed; report.py takes the median")
     a = p.parse_args()
 
     if a.cmd == "sessions":
         fn = simulate
         cfgs = [SessionSim(policy=pol, rate=float(r), n_agents=a.agents, duration_s=a.duration,
-                           fleet=FleetModel(n_replicas=a.replicas))
-                for pol in a.policies.split(",") for r in a.rates.split(",")]
+                           fleet=FleetModel(n_replicas=a.replicas), seed=int(sd))
+                for pol in a.policies.split(",") for r in a.rates.split(",") for sd in a.seeds.split(",")]
         out = Path(a.out)
     elif a.cmd == "isolation":
         fn = simulate
         cfgs = [SessionSim(policy=pol, rate=a.rate, n_agents=a.agents, duration_s=a.duration, tenants=int(n), isolate=iso,
-                           fleet=FleetModel(n_replicas=a.replicas))
-                for pol in a.policies.split(",") for iso in (False, True) for n in a.tenants.split(",")]
+                           fleet=FleetModel(n_replicas=a.replicas), seed=int(sd))
+                for pol in a.policies.split(",") for iso in (False, True) for n in a.tenants.split(",")
+                for sd in a.seeds.split(",")]
         out = Path(a.out)
     else:
         fn = simulate_trace
         cfgs = [TraceSim(trace=a.trace, policy=pol, time_scale=a.time_scale,
-                         fleet=FleetModel(**{**asdict(H100_8B), "n_replicas": int(n)}))
-                for pol in a.policies.split(",") for n in a.replicas.split(",")]
+                         fleet=FleetModel(**{**asdict(H100_8B), "n_replicas": int(n)}), seed=int(sd))
+                for pol in a.policies.split(",") for n in a.replicas.split(",") for sd in a.seeds.split(",")]
         out = Path(a.out or f"results/sim/trace_{Path(a.trace).stem}.csv")
 
     with ProcessPoolExecutor(a.workers) as pool:
@@ -257,7 +261,7 @@ def main() -> None:
     for r in rows:
         x = {"sessions": f"rate={r.get('rate')}", "isolation": f"tenants={r.get('tenants')} isolate={r.get('isolate')}"}.get(
             a.cmd, f"replicas={r['n_replicas']}")
-        print(f"{r['policy']:>20} {x} hit={r['hit_rate']:.2f} p50={r['ttft_p50']:.2f}s p99={r['ttft_p99']:.2f}s "
+        print(f"{r['policy']:>20} {x} seed={r['seed']} hit={r['hit_rate']:.2f} p50={r['ttft_p50']:.2f}s p99={r['ttft_p99']:.2f}s "
               f"imbalance={r['load_imbalance']:.2f} spills={r['spills']} migrations={r['migrations']}")
 
 

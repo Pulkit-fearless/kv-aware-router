@@ -122,7 +122,8 @@ def main() -> None:
     for policy, isolate in SETUPS:
         name = policy + (" + isolation" if isolate else "")
         print(f"== {name}", flush=True)
-        procs = start_replicas(a.replicas, base_port, slots=4, ctx=16384, cache_ram_mib=256, log_dir=out)
+        procs = start_replicas(a.replicas, base_port, slots=4, ctx=16384, cache_ram_mib=256, log_dir=out,
+                               tag=name.replace(" + ", "_"))
         cmd = [sys.executable, "-m", "kvrouter.router", "--backends", backends, "--policy", policy, "--port", str(router_port)]
         router = subprocess.Popen(cmd + (["--isolate-tenants"] if isolate else []))
         try:

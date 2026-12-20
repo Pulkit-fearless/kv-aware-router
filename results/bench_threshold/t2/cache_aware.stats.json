@@ -1,6 +1,6 @@
 {
   "policy": "cache_aware",
-  "spills": 11,
+  "spills": 4,
   "requests": 309,
   "migrations": 0,
   "migration_ms": 0.0,
@@ -10,24 +10,24 @@
       "name": "r0",
       "url": "http://127.0.0.1:8101",
       "in_flight": 0,
-      "routed": 126,
-      "index_blocks": 3215,
+      "routed": 117,
+      "index_blocks": 2987,
       "capacity_blocks": 3686
     },
     {
       "name": "r1",
       "url": "http://127.0.0.1:8102",
       "in_flight": 0,
-      "routed": 79,
-      "index_blocks": 1992,
+      "routed": 102,
+      "index_blocks": 2491,
       "capacity_blocks": 3686
     },
     {
       "name": "r2",
       "url": "http://127.0.0.1:8103",
       "in_flight": 0,
-      "routed": 104,
-      "index_blocks": 3175,
+      "routed": 90,
+      "index_blocks": 2228,
       "capacity_blocks": 3686
     }
   ]

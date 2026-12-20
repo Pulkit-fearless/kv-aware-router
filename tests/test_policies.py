@@ -43,3 +43,13 @@ def test_migrate_names_the_warm_replica_only_when_spilling():
     reps = _replicas([6, 1, 2], warm=0)
     assert policy.choose(reps, PROMPT).name == "r1" and policy.migrate_from.name == "r0"
     assert policy.choose(_replicas([1, 1, 1], warm=0), PROMPT).name == "r0" and policy.migrate_from is None
+
+
+def test_cold_prompts_on_an_idle_fleet_spread_instead_of_piling_onto_r0():
+    policy = CacheAwarePolicy(overload_threshold=None, seed=1)
+    reps = _replicas([0] * 8)
+    for i in range(8):  # 8 distinct cold prompts, routed and then finished (load back to 0)
+        prompt = block_hashes(chr(65 + i) * BLOCK_CHARS * 4)
+        r = policy.choose(reps, prompt)
+        r.index.insert(prompt)
+    assert sum(len(r.index) > 0 for r in reps) >= 4

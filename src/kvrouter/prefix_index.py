@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from collections import OrderedDict
 
-# ~16 tokens at ~4 chars/token: the same granularity as a vLLM / PagedAttention KV block.
+# ~11 tokens at this workload's 5.6 chars/token: close to a vLLM / PagedAttention KV block (16 tokens).
 BLOCK_CHARS = 64
 
 

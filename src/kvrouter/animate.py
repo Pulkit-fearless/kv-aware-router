@@ -48,7 +48,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--replicas", type=int, default=8)
     p.add_argument("--agents", type=int, default=8)
-    p.add_argument("--rate", type=float, default=2.0)
+    p.add_argument("--rate", type=float, default=3.0)
     p.add_argument("--seconds", type=float, default=150)
     p.add_argument("--out", default="results/routing.gif")
     a = p.parse_args()

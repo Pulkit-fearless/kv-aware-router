@@ -10,7 +10,7 @@
       "name": "r0",
       "url": "http://127.0.0.1:8101",
       "in_flight": 0,
-      "routed": 95,
+      "routed": 102,
       "index_blocks": 3686,
       "capacity_blocks": 3686
     },
@@ -18,7 +18,7 @@
       "name": "r1",
       "url": "http://127.0.0.1:8102",
       "in_flight": 0,
-      "routed": 109,
+      "routed": 102,
       "index_blocks": 3686,
       "capacity_blocks": 3686
     },

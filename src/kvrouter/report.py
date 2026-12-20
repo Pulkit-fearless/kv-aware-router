@@ -20,6 +20,26 @@ COLORS = {"random": "#9e9e9e", "round_robin": "#607d8b", "least_load_p2c": "#219
 STYLE = {"cache_aware_migrate": "--"}
 
 
+METRICS = ["requests", "hit_rate", "ttft_p50", "ttft_p90", "ttft_p99", "ttft_mean", "load_imbalance", "spills", "migrations"]
+
+
+def read_sim(path: Path) -> list[dict]:
+    """Simulator rows, collapsed over seeds: each metric becomes its median across seeds."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in csv.DictReader(path.open()):
+        key = tuple((k, v) for k, v in r.items() if k not in METRICS and k != "seed")
+        groups.setdefault(key, []).append(r)
+    out = []
+    for key, rs in groups.items():
+        row = dict(key)
+        for m in METRICS:
+            xs = sorted(float(r[m]) for r in rs)
+            row[m] = xs[len(xs) // 2]
+        row["seeds"] = len(rs)
+        out.append(row)
+    return out
+
+
 def _pct(xs, q):
     xs = sorted(xs)
     return xs[min(len(xs) - 1, int(q * len(xs)))]
@@ -51,6 +71,9 @@ def bench_summary(bench_dir: Path) -> list[dict]:
             "ttft_p99": _pct(ttft, 0.99),
             "makespan_s": max(r["t_send"] + r["e2e"] for r in rs),
             "replica_share": "/".join(str(share[k]) for k in sorted(share)),
+            # Prefill speed while 3 replicas share one GPU (requests with >= 500 uncached tokens).
+            "prefill_tps": sum(r["prompt_n"] for r in rs if r["prompt_n"] >= 500)
+            / max(1e-9, sum(r["prompt_ms"] for r in rs if r["prompt_n"] >= 500)) * 1000,
             "spilled": len(spilled),
             "migrated": sum(bool(r.get("migrated")) for r in rs),
             "spilled_hit": _hit(spilled),
@@ -92,7 +115,7 @@ def plot_bench(rows: list[dict], out: Path) -> None:
 
 
 def plot_sim(csv_path: Path, out: Path) -> list[dict]:
-    rows = list(csv.DictReader(csv_path.open()))
+    rows = read_sim(csv_path)
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
     for policy in POLICIES:
         rs = sorted((r for r in rows if r["policy"] == policy), key=lambda r: float(r["rate"]))
@@ -104,6 +127,7 @@ def plot_sim(csv_path: Path, out: Path) -> list[dict]:
         axes[1].plot(rate, [100 * float(r["hit_rate"]) for r in rs], **kw)
         axes[2].plot(rate, [float(r["load_imbalance"]) for r in rs], **kw)
     axes[0].set_yscale("log")
+    axes[0].legend(loc="upper left", fontsize=8)
     axes[0].set_title("TTFT p99 vs load")
     axes[0].set_ylabel("seconds (log)")
     axes[1].set_title("KV cache hit rate")
@@ -111,9 +135,11 @@ def plot_sim(csv_path: Path, out: Path) -> list[dict]:
     axes[2].set_title("Prefill load imbalance (max / mean)")
     for ax in axes:
         ax.set_xlabel("new sessions / s")
-        ax.legend()
+    axes[1].legend(fontsize=8)
+    axes[2].legend(fontsize=8)
     r0 = rows[0]
-    fig.suptitle(f"Simulated: {r0['n_replicas']} replicas, {r0['n_agents']} agent types, calibrated to the live run")
+    fig.suptitle(f"Simulated: {r0['n_replicas']} replicas, {r0['n_agents']} agent types, single-replica speeds from "
+                 f"results/calibration.json, median of {r0['seeds']} seeds")
     fig.tight_layout()
     fig.savefig(out, dpi=130)
     return rows
@@ -137,7 +163,7 @@ def ideal_hit_rate(trace: Path) -> float:
 
 
 def plot_traces(sim_dir: Path, trace_dir: Path, out: Path) -> list[dict]:
-    load = lambda name: list(csv.DictReader((sim_dir / name).open()))  # noqa: E731
+    load = lambda name: read_sim(sim_dir / name)  # noqa: E731
     fig, axes = plt.subplots(1, 3, figsize=(17, 4.8))
     for ax, name, title in [(axes[0], "toolagent_trace", "tool & agent"), (axes[1], "conversation_trace", "conversation")]:
         rows = load(f"trace_{name}.csv")
@@ -179,9 +205,9 @@ def main() -> None:
     rows = bench_summary(res / "bench")
     if rows:
         plot_bench(rows, res / "live_bench.png")
-        md += ["## Live benchmark", "", "| policy | requests | cache hit | prefill tokens | TTFT p50 | TTFT p90 | TTFT p99 | makespan | requests per replica |",
-               "|---|---|---|---|---|---|---|---|---|"]
-        md += [f"| {r['policy']} | {r['requests']} | {100 * r['hit_rate']:.0f}% | {r['prefill_tokens']:,} | {r['ttft_p50']:.2f}s | "
+        md += ["## Live benchmark", "", "| policy | requests | cache hit | prefill tokens | prefill tok/s | TTFT p50 | TTFT p90 | TTFT p99 | makespan | requests per replica |",
+               "|---|---|---|---|---|---|---|---|---|---|"]
+        md += [f"| {r['policy']} | {r['requests']} | {100 * r['hit_rate']:.0f}% | {r['prefill_tokens']:,} | {r['prefill_tps']:,.0f} | {r['ttft_p50']:.2f}s | "
                f"{r['ttft_p90']:.2f}s | {r['ttft_p99']:.2f}s | {r['makespan_s']:.0f}s | {r['replica_share']} |" for r in rows]
 
     mig = bench_summary(res / "bench_migrate")
@@ -215,8 +241,10 @@ def main() -> None:
 
     iso = res / "sim" / "isolation.csv"
     if iso.exists():
-        rows_i = list(csv.DictReader(iso.open()))
-        md += ["", "## Simulated: cost of per-tenant isolation (16 replicas, 8 agents, 4 sessions/s)", "",
+        rows_i = read_sim(iso)
+        r0 = rows_i[0]
+        md += ["", f"## Simulated: cost of per-tenant isolation ({r0['n_replicas']} replicas, {r0['n_agents']} agents, "
+               f"{r0['rate']} sessions/s, median of {r0['seeds']} seeds)", "",
                "| tenants | shared: hit | shared: TTFT p99 | isolated: hit | isolated: TTFT p99 |", "|---|---|---|---|---|"]
         by = {(r["tenants"], r["isolate"]): r for r in rows_i}
         for t in sorted({r["tenants"] for r in rows_i}, key=int):
@@ -229,14 +257,14 @@ def main() -> None:
         srows = plot_sim(sweep, res / "sim_sweep.png")
         md += ["", "## Simulation sweep", "", "| policy | sessions/s | cache hit | TTFT p50 | TTFT p99 | imbalance | spills |", "|---|---|---|---|---|---|---|"]
         md += [f"| {r['policy']} | {r['rate']} | {100 * float(r['hit_rate']):.0f}% | {float(r['ttft_p50']):.2f}s | {float(r['ttft_p99']):.2f}s | "
-               f"{float(r['load_imbalance']):.2f} | {r['spills']} |" for r in srows]
+               f"{float(r['load_imbalance']):.2f} | {int(r['spills'])} |" for r in srows]
 
     if (res / "sim" / "trace_toolagent_trace.csv").exists():
         trows = plot_traces(res / "sim", Path("traces"), res / "mooncake.png")
         md += ["", "## Mooncake trace replay", "", "| trace | time scale | policy | replicas | cache hit | TTFT p50 | TTFT p99 | imbalance | migrations |",
                "|---|---|---|---|---|---|---|---|---|"]
         md += [f"| {r['trace']} | {r['time_scale']} | {r['policy']} | {r['n_replicas']} | {100 * float(r['hit_rate']):.0f}% | "
-               f"{float(r['ttft_p50']):.2f}s | {float(r['ttft_p99']):.2f}s | {float(r['load_imbalance']):.2f} | {r['migrations']} |" for r in trows]
+               f"{float(r['ttft_p50']):.2f}s | {float(r['ttft_p99']):.2f}s | {float(r['load_imbalance']):.2f} | {int(r['migrations'])} |" for r in trows]
 
     (res / "summary.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))

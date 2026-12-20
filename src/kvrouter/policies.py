@@ -81,7 +81,9 @@ class CacheAwarePolicy(Policy):
                                 target instead of recomputing the prefix there.
     """
 
-    def __init__(self, overload_threshold: int | None = 4, min_match_blocks: int = 1, migrate: bool = False):
+    def __init__(self, overload_threshold: int | None = 4, min_match_blocks: int = 1, migrate: bool = False,
+                 seed: int = 0):
+        self.rng = random.Random(seed)
         self.overload_threshold = overload_threshold
         self.min_match_blocks = min_match_blocks
         self.migrate = migrate
@@ -91,8 +93,11 @@ class CacheAwarePolicy(Policy):
     def choose(self, replicas, hashes):
         self.migrate_from = None
         match = {r.name: r.index.match_blocks(hashes) for r in replicas}
-        least_loaded = min(replicas, key=lambda r: (r.in_flight, -match[r.name]))
-        best = max(replicas, key=lambda r: (match[r.name], -r.in_flight))
+        # Random tie-break: with a fixed order, every cold prompt on an idle fleet lands on r0,
+        # then r1, ... so a few replicas absorb all the agents while the rest sit empty.
+        tie = {r.name: self.rng.random() for r in replicas}
+        least_loaded = min(replicas, key=lambda r: (r.in_flight, -match[r.name], tie[r.name]))
+        best = max(replicas, key=lambda r: (match[r.name], -r.in_flight, tie[r.name]))
         if match[best.name] < self.min_match_blocks:
             return least_loaded
         if self.overload_threshold is not None and best.in_flight - least_loaded.in_flight >= self.overload_threshold:
@@ -111,11 +116,11 @@ def make_policy(name: str, overload_threshold: int = 4, seed: int = 0) -> Policy
     if name == "least_load_p2c":
         return LeastLoadP2CPolicy(seed)
     if name == "sticky":
-        return CacheAwarePolicy(overload_threshold=None)
+        return CacheAwarePolicy(overload_threshold=None, seed=seed)
     if name == "cache_aware":
-        return CacheAwarePolicy(overload_threshold=overload_threshold)
+        return CacheAwarePolicy(overload_threshold=overload_threshold, seed=seed)
     if name == "cache_aware_migrate":
-        return CacheAwarePolicy(overload_threshold=overload_threshold, migrate=True)
+        return CacheAwarePolicy(overload_threshold=overload_threshold, migrate=True, seed=seed)
     raise ValueError(f"unknown policy {name!r}")
 
 

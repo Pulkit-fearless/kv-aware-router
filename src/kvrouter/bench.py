@@ -42,18 +42,25 @@ def _wait_healthy(url: str, timeout_s: float = 300) -> None:
 
 
 def start_replicas(n: int, base_port: int, slots: int, ctx: int, cache_ram_mib: int, log_dir: Path,
-                   extra_args: tuple[str, ...] = ()) -> list[subprocess.Popen]:
+                   extra_args: tuple[str, ...] = (), tag: str = "") -> list[subprocess.Popen]:
+    """Start n llama-server replicas and wait until all are healthy; on failure, stop the ones started."""
     server = os.environ.get("LLAMA_SERVER") or shutil.which("llama-server")
     if not server:
         sys.exit("llama-server not found: put llama.cpp on PATH or set LLAMA_SERVER")
-    procs = []
-    for i in range(n):
-        log = open(log_dir / f"replica{i}.log", "w")
-        cmd = [server, "-hf", MODEL, "--port", str(base_port + i), "-np", str(slots), "-c", str(ctx),
-               "--cache-ram", str(cache_ram_mib), "--no-webui", *extra_args]
-        procs.append(subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT))
-    for i in range(n):
-        _wait_healthy(f"http://127.0.0.1:{base_port + i}")
+    procs: list[subprocess.Popen] = []
+    try:
+        for i in range(n):
+            cmd = [server, "-hf", MODEL, "--port", str(base_port + i), "-np", str(slots), "-c", str(ctx),
+                   "--cache-ram", str(cache_ram_mib), "--no-webui", *extra_args]
+            with open(log_dir / f"{tag}{'-' if tag else ''}replica{i}.log", "w") as log:  # the child keeps its own fd
+                procs.append(subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT))
+            if i == 0:  # let the first replica download the model, so the others don't race on the same file
+                _wait_healthy(f"http://127.0.0.1:{base_port}")
+        for i in range(1, n):
+            _wait_healthy(f"http://127.0.0.1:{base_port + i}")
+    except BaseException:
+        stop(procs)
+        raise
     return procs
 
 
@@ -61,7 +68,11 @@ def stop(procs: list[subprocess.Popen]) -> None:
     for p in procs:
         p.terminate()
     for p in procs:
-        p.wait(timeout=30)
+        try:
+            p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
 
 
 async def run_load(router_url: str, workload: Workload, rate: float, duration_s: float, n_predict: int) -> list[dict]:
@@ -79,6 +90,8 @@ async def run_load(router_url: str, workload: Workload, rate: float, duration_s:
                 ttft, text, timings = None, [], {}
                 body = {"prompt": s.prompt(), "n_predict": n_predict, "stream": True, "cache_prompt": True, "temperature": 0}
                 async with client.stream("POST", f"{router_url}/completion", json=body) as resp:
+                    if resp.status_code != 200:  # fail loudly: a silently missing request would skew every metric
+                        raise RuntimeError(f"session {sid} turn {s.turn}: HTTP {resp.status_code} {(await resp.aread())[:200]!r}")
                     replica = resp.headers.get("x-replica")
                     migrated = resp.headers.get("x-migrated") == "1"
                     spilled = resp.headers.get("x-spilled") == "1"
@@ -88,9 +101,11 @@ async def run_load(router_url: str, workload: Workload, rate: float, duration_s:
                         if ttft is None:
                             ttft = time.perf_counter() - t_send
                         d = json.loads(line[5:])
-                        text.append(d.get("content", ""))
+                        text.append(d.get("content") or "")
                         if d.get("stop"):
                             timings = d.get("timings", {})
+                if ttft is None or not timings:
+                    raise RuntimeError(f"session {sid} turn {s.turn}: stream ended without a final chunk")
                 results.append({
                     "sid": sid, "agent": s.agent, "turn": s.turn, "replica": replica, "spilled": spilled, "migrated": migrated,
                     "t_send": t_send - start, "ttft": ttft, "e2e": time.perf_counter() - t_send,
@@ -131,7 +146,7 @@ def main() -> None:
     for policy in a.policies.split(","):
         print(f"== {policy}: starting {a.replicas} cold replicas", flush=True)
         slot_dir = tempfile.mkdtemp(prefix="kvslots-")  # shared by all replicas: KV migration goes through it
-        replicas = start_replicas(a.replicas, base_port, a.slots, a.ctx, a.cache_ram, out, ("--slot-save-path", slot_dir))
+        replicas = start_replicas(a.replicas, base_port, a.slots, a.ctx, a.cache_ram, out, ("--slot-save-path", slot_dir), tag=policy)
         router = subprocess.Popen([sys.executable, "-m", "kvrouter.router", "--backends", backends, "--policy", policy,
                                    "--port", str(router_port), "--capacity-blocks", str(capacity_blocks),
                                    "--overload-threshold", str(a.overload_threshold), "--slot-dir", slot_dir])

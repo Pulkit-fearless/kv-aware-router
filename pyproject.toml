@@ -3,6 +3,7 @@ name = "kvrouter"
 version = "0.1.0"
 description = "KV-cache-aware request router for LLM inference replicas, with a live llama.cpp benchmark and a scale simulator"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27",
@@ -18,6 +19,7 @@ kvrouter-sim = "kvrouter.sim:main"
 kvrouter-report = "kvrouter.report:main"
 kvrouter-migrate-bench = "kvrouter.migrate_bench:main"
 kvrouter-sidechannel = "kvrouter.sidechannel:main"
+kvrouter-calibrate = "kvrouter.calibrate:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -28,3 +30,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kvrouter"]
+
+[tool.pytest.ini_options]
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

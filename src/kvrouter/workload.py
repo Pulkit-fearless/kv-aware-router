@@ -23,7 +23,7 @@ _WORDS = (
     "the a of to and in for on with by from as is are was be this that it at or not"
 ).split()
 
-CHARS_PER_TOKEN = 5.6  # measured with llama-server /tokenize on this vocabulary (see README)
+CHARS_PER_TOKEN = 5.6  # llama-server /tokenize on this vocabulary: 5.63 (results/calibration.json)
 
 
 def tenant_salt(tenant: str) -> str:

@@ -1,33 +1,33 @@
 {
   "policy": "cache_aware_migrate",
-  "spills": 51,
+  "spills": 35,
   "requests": 309,
-  "migrations": 43,
-  "migration_ms": 11647.305628968752,
-  "migration_failed": 8,
+  "migrations": 29,
+  "migration_ms": 11157.485582007212,
+  "migration_failed": 6,
   "replicas": [
     {
       "name": "r0",
       "url": "http://127.0.0.1:8101",
       "in_flight": 0,
-      "routed": 133,
-      "index_blocks": 3686,
+      "routed": 95,
+      "index_blocks": 3286,
       "capacity_blocks": 3686
     },
     {
       "name": "r1",
       "url": "http://127.0.0.1:8102",
       "in_flight": 0,
-      "routed": 91,
-      "index_blocks": 3503,
+      "routed": 109,
+      "index_blocks": 3278,
       "capacity_blocks": 3686
     },
     {
       "name": "r2",
       "url": "http://127.0.0.1:8103",
       "in_flight": 0,
-      "routed": 85,
-      "index_blocks": 3178,
+      "routed": 105,
+      "index_blocks": 3538,
       "capacity_blocks": 3686
     }
   ]

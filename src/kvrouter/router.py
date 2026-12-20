@@ -26,7 +26,7 @@ import httpx
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from .policies import POLICIES, Policy, Replica, make_policy
@@ -36,12 +36,21 @@ from .workload import tenant_salt
 DASHBOARD = Path(__file__).with_name("dashboard.html")
 
 
+def _json_or_none(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
 def create_app(backends: list[str], policy: Policy, capacity_blocks: int, slot_dir: Path | None = None,
-               isolate_tenants: bool = False) -> Starlette:
-    replicas = [Replica(name=f"r{i}", url=url, index=PrefixIndex(capacity_blocks)) for i, url in enumerate(backends)]
+               isolate_tenants: bool = False, transport: httpx.AsyncBaseTransport | None = None) -> Starlette:
+    """`transport` replaces the network for the replicas (tests use httpx.MockTransport)."""
+    replicas = [Replica(name=f"r{i}", url=url.rstrip("/"), index=PrefixIndex(capacity_blocks))
+                for i, url in enumerate(backends)]
     # Which conversation each llama.cpp slot holds: slot id -> last block hash of its cached chain.
     slot_tail: dict[str, dict[int, bytes]] = {r.name: {} for r in replicas}
-    client = httpx.AsyncClient(timeout=None)
+    client = httpx.AsyncClient(timeout=None, transport=transport)
     subscribers: set[asyncio.Queue] = set()
     counters = {"requests": 0, "migrations": 0, "migration_ms": 0.0, "migration_failed": 0}
 
@@ -76,8 +85,13 @@ def create_app(backends: list[str], policy: Policy, capacity_blocks: int, slot_d
         return idle[0]
 
     async def completion(request: Request):
-        body = await request.json()
-        tenant = body.pop("tenant", "default")
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse({"error": "request body must be JSON"}, status_code=400)
+        if not isinstance(body, dict) or not isinstance(body.get("prompt"), str):
+            return JSONResponse({"error": "'prompt' (string) is required"}, status_code=400)
+        tenant = str(body.pop("tenant", "default"))
         if isolate_tenants:
             body["prompt"] = tenant_salt(tenant) + body["prompt"]
         prompt = body["prompt"]
@@ -103,38 +117,65 @@ def create_app(backends: list[str], policy: Policy, capacity_blocks: int, slot_d
                 counters["migrations"] += 1
                 counters["migration_ms"] += (time.perf_counter() - t0) * 1000
         # Optimistic: assume the replica caches this prompt. Recording it now (not after the
-        # response) lets requests that arrive mid-prefill with the same prefix follow it.
+        # response) lets requests that arrive mid-prefill with the same prefix follow it. If the
+        # request then fails, these entries are left for LRU to age out: deleting them could orphan
+        # descendants inserted meanwhile and break the prefix-closed invariant match_blocks relies on.
         replica.index.insert(hashes)
         spilled = getattr(policy, "spills", 0) > spills_before
         publish({"type": "route", "id": rid, "replica": replica.name, "tenant": tenant, "matched": matched,
                  "blocks": len(hashes), "spilled": spilled, "migrated": migrated})
+        headers = {"x-replica": replica.name, "x-migrated": str(int(migrated)), "x-spilled": str(int(spilled))}
+
+        def finish(ok: bool, generated: str = "", ttft: float | None = None, timings: dict | None = None,
+                   slot_id: int | None = None) -> None:
+            replica.in_flight -= 1
+            if ok:
+                # The replica's KV cache now also holds the generated tokens, which the next
+                # turn of the conversation will send back as part of its prompt.
+                full = block_hashes(prompt + generated)
+                replica.index.insert(full)
+                if slot_id is not None and full:
+                    slot_tail[replica.name][slot_id] = full[-1]
+            publish({"type": "done", "id": rid, "replica": replica.name, "tenant": tenant, "ok": ok, "ttft": ttft,
+                     "cache_n": (timings or {}).get("cache_n"), "prompt_n": (timings or {}).get("prompt_n")})
+
+        # Wait for the upstream status before answering, so errors reach the client as errors.
+        try:
+            resp = await client.send(client.build_request("POST", f"{replica.url}/completion", json=body), stream=True)
+        except httpx.HTTPError as e:
+            finish(False)
+            return JSONResponse({"error": f"replica {replica.name} unreachable: {e!r}"}, status_code=502, headers=headers)
+        if resp.status_code != 200 or not body.get("stream"):
+            try:
+                content = await resp.aread()
+            finally:
+                await resp.aclose()
+            ok = resp.status_code == 200
+            data = _json_or_none(content) if ok else None
+            finish(ok and data is not None, (data or {}).get("content") or "", None, (data or {}).get("timings"),
+                   (data or {}).get("id_slot"))
+            return Response(content, status_code=resp.status_code, headers=headers,
+                            media_type=resp.headers.get("content-type", "application/json"))
 
         async def stream():
             generated: list[str] = []
             first = timings = slot_id = None
+            completed = False
             try:
-                async with client.stream("POST", f"{replica.url}/completion", json=body) as resp:
-                    async for line in resp.aiter_lines():
-                        if line.startswith("data:"):
-                            d = json.loads(line[5:])
-                            first = first or time.perf_counter()
+                async for line in resp.aiter_lines():
+                    if line.startswith("data:"):
+                        first = first or time.perf_counter()
+                        d = _json_or_none(line[5:])
+                        if isinstance(d, dict):  # skips e.g. "data: [DONE]"
                             slot_id = d.get("id_slot", slot_id)
-                            generated.append(d.get("content", ""))
+                            generated.append(d.get("content") or "")
                             timings = d.get("timings", timings)
-                        yield line + "\n"
+                            completed = completed or bool(d.get("stop"))
+                    yield line + "\n"
             finally:
-                replica.in_flight -= 1
-                # The replica's KV cache now also holds the generated tokens, which the next
-                # turn of the conversation will send back as part of its prompt.
-                full = block_hashes(prompt + "".join(generated))
-                replica.index.insert(full)
-                if slot_id is not None and full:
-                    slot_tail[replica.name][slot_id] = full[-1]
-                publish({"type": "done", "id": rid, "replica": replica.name, "tenant": tenant,
-                         "ttft": (first - t0) if first else None,
-                         "cache_n": (timings or {}).get("cache_n"), "prompt_n": (timings or {}).get("prompt_n")})
+                await resp.aclose()
+                finish(completed, "".join(generated), (first - t0) if first else None, timings, slot_id)
 
-        headers = {"x-replica": replica.name, "x-migrated": str(int(migrated)), "x-spilled": str(int(spilled))}
         return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)
 
     async def stats(_: Request):
