@@ -297,6 +297,48 @@ migrations highlighted), in-flight load, the router's view of each cache, and ro
   knowledge. The datacenter numbers in sections 2 and 4 are estimates, not measurements.
 - **Live experiments are one run each** (and 20 side-channel trials); see the noise note in section 1.
 
+## How this maps to production (vLLM)
+
+The routing loop is the same at datacenter scale: score each replica by cached prefix length against current load,
+stay sticky until saturated, and spill (or move KV) when a queue grows worse than recompute. In a production vLLM
+cluster (`vllm serve` with Automatic Prefix Caching behind a KV-aware router such as `llm-d` or `vllm-router`), the
+control loop stays the same while each prototype shortcut swaps to an engine-native mechanism:
+
+```
+                     request (prompt + optional cache_salt)
+                                       │
+                                       ▼
+                ┌──────────────────────────────────────────────┐
+                │     KV-aware router (llm-d / vllm-router)    │
+                │    global prefix index  +  load/KV scorer    │
+                └──────────┬────────────────────────▲──────────┘
+                           │ route request          │ KV events (ZMQ/NATS):
+                           │ (warmest prefix        │   BlockStored, BlockRemoved,
+                           │  unless overloaded)    │   AllBlocksCleared
+                           ▼                        │ + metrics (queue, KV %)
+    ┌───────────────────────────────────────────────────────────────────┐
+    │                        vLLM replica fleet                         │
+    │  ┌────────────────────┐   RDMA / NVLink   ┌────────────────────┐  │
+    │  │  replica 0 (VRAM)  │◄─────────────────►│  replica 1 (VRAM)  │  │
+    │  │ BlockPool (16-tok) │ NIXL / Mooncake / │ BlockPool (16-tok) │  │
+    │  └────────────────────┘      LMCache      └────────────────────┘  │
+    └───────────────────────────────────────────────────────────────────┘
+```
+
+| Concern | `kv-aware-router` (`llama.cpp` prototype) | Production vLLM cluster (`vllm serve` + `llm-d` / `vllm-router`) |
+|---|---|---|
+| **Block granularity** | Fixed 64-character heuristic blocks (`BLOCK_CHARS = 64`, ~11 tokens) | Exact token blocks (`block_size=16`) backed by physical PagedAttention KV blocks in GPU VRAM |
+| **Block hashing** | `blake2b(prev_hash + text)` over characters (`block_hashes`) | Chained hashes over token IDs inside vLLM's `BlockPool`: `hash(parent_block_hash, block_token_ids, cache_salt)` |
+| **Cache visibility** | Router-side LRU guess (`PrefixIndex`); blind to engine evictions | Ground-truth KV events (`--kv-events-config`) publishing `BlockStored`, `BlockRemoved`, and `AllBlocksCleared` over ZMQ/NATS so the router stays in sync across evictions and restarts |
+| **Load signal** | Router-tracked `in_flight` request count | Engine metrics (`vllm:num_requests_waiting`, `vllm:kv_cache_usage_perc`, queued prefill tokens) |
+| **Tenant isolation** | Prepending a prompt salt string (`--isolate-tenants`) | Native per-request `cache_salt` mixed directly into block hashes (no extra prompt tokens) |
+| **KV migration on spill** | HTTP slot save/restore through a shared directory (`--slot-save-path`) | GPU-to-GPU RDMA/NVLink transfers or shared KV stores (NIXL / Mooncake / LMCache) |
+
+Why each swap matters: replacing the guessed character index with tokenized `BlockPool` hashes and `KVEvents`
+eliminates drift when replicas evict under VRAM pressure or restart; replacing `in_flight` with queue depth,
+queued prefill tokens, and KV usage ties spill decisions to real prefill work; and `cache_salt` plus RDMA KV
+transfer preserve the isolation and spill gains above without burning prompt tokens or touching disk.
+
 ## Next steps
 
 - [ ] Cost-based routing: pick the replica minimising (queued prefill + uncached prefill + migration) time, with no threshold
