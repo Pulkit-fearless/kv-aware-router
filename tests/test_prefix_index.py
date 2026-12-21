@@ -1,3 +1,5 @@
+from collections import OrderedDict
+
 from kvrouter.prefix_index import BLOCK_CHARS, PrefixIndex, block_hashes
 
 
@@ -20,6 +22,29 @@ def test_match_counts_leading_cached_blocks_only():
     idx.insert(conv[:3])
     assert idx.match_blocks(conv) == 3
     assert idx.match_blocks(block_hashes("Q" * BLOCK_CHARS * 2)) == 0
+
+
+def test_match_blocks_short_circuits_empty_and_cold_cache():
+    class CountingOrderedDict(OrderedDict):
+        def __init__(self):
+            super().__init__()
+            self.lookups = 0
+
+        def __contains__(self, key):
+            self.lookups += 1
+            return super().__contains__(key)
+
+    idx = PrefixIndex(capacity_blocks=100)
+    idx._blocks = CountingOrderedDict()
+    idx.insert(block_hashes("a" * BLOCK_CHARS * 16))
+    idx._blocks.lookups = 0
+
+    assert idx.match_blocks([]) == 0
+    assert idx._blocks.lookups == 0
+
+    cold_prompt = block_hashes("b" * BLOCK_CHARS * 16)
+    assert idx.match_blocks(cold_prompt) == 0
+    assert idx._blocks.lookups == 1
 
 
 def test_lru_evicts_leaves_before_roots():

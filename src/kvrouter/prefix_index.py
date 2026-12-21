@@ -43,7 +43,9 @@ class PrefixIndex:
         parent after its child, so a parent is never less recent than its child and LRU can never
         evict a parent while the child stays. Hence "block k cached" is monotone in k.
         """
-        lo, hi = 0, len(hashes)
+        if not hashes or hashes[0] not in self._blocks:
+            return 0
+        lo, hi = 1, len(hashes)
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if hashes[mid - 1] in self._blocks:
